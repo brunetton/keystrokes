@@ -342,6 +342,18 @@ class KeystrokesWindow(Handy.ApplicationWindow):
             return
         self.standby_revealer.set_reveal_child(True)
 
+    def sync_key_alignment(self):
+        """Centre a lone bubble, keep a group flush right.
+
+        KeyDisplayContainer right-aligns the key grid, which is what keeps the
+        right edge of a growing group anchored. A single bubble in that layout
+        sits against the OSD corner and looks off centre, so it is centred as
+        long as it is alone.
+        """
+        alignment = Gtk.Align.CENTER if len(self.key_ids) == 1 else Gtk.Align.END
+        self.key_display.set_halign(alignment)
+        self.key_display.key_grid.set_halign(alignment)
+
     def remembered_position(self):
         """Persisted window position, or None when there is nothing to restore.
 
@@ -893,6 +905,7 @@ class KeystrokesWindow(Handy.ApplicationWindow):
         container.counter.set_visible(False)
 
         self.key_ids[key_id] = container
+        self.sync_key_alignment()
 
         self.last_key = key
         self.last_key_id = key_id
@@ -930,6 +943,8 @@ class KeystrokesWindow(Handy.ApplicationWindow):
         container = self.key_ids.pop(key_id, None)
         if container is not None:
             container.destroy()
+
+        self.sync_key_alignment()
 
         if key_id == self.last_key_id:
             self.last_key = None
