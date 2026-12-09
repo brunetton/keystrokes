@@ -12,8 +12,9 @@ the screenshots below come from Adi Hezral; this fork picks the project back up 
 my own use.
 
 If you like what i make, it would really be nice to have someone buy me a pear juice
+
 <div align="center">
-<script type='text/javascript' src='https://storage.ko-fi.com/cdn/widget/Widget_2.js'></script><script type='text/javascript'>kofiwidget2.init('Buy me a pear juice 😍', '#72a4f2', 'X4P32C43K7');kofiwidget2.draw();</script>
+<a href="https://ko-fi.com/X4P32C43K7" target="_blank"><img src="https://brunetton.github.io/assets/images/pear_juice.webp" alt="Buy me a pear juice" width="170"></a>
 </div>
 
 ### Simple on-screen keyboard and mouse keystrokes display
