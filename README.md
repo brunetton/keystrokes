@@ -14,7 +14,7 @@ my own use.
 If you like what i make, it would really be nice to have someone buy me a pear juice
 
 <div align="center">
-<a href="https://ko-fi.com/X4P32C43K7" target="_blank"><img src="https://brunetton.github.io/assets/images/pear_juice.webp" alt="Buy me a pear juice" width="170"></a>
+<a href="https://ko-fi.com/X4P32C43K7" target="_blank"><img src="https://brunetton.github.io/assets/images/pear_juice.webp" alt="Buy me a pear juice" width="350"></a>
 </div>
 
 ### Simple on-screen keyboard and mouse keystrokes display
