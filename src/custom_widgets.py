@@ -84,11 +84,8 @@ class CustomDialog(Gtk.Window):
 
 
 class KeyDisplayContainer(Gtk.Grid):
-    def __init__(self, name, active, *args, **kwargs):
+    def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
-
-        self.active = active
-        self.active_app = name
 
         self.key_grid = Gtk.Grid()
         self.key_grid.props.name = "key-grid"
@@ -97,23 +94,6 @@ class KeyDisplayContainer(Gtk.Grid):
         self.key_grid.props.halign = Gtk.Align.END
         self.key_grid.props.valign = Gtk.Align.FILL
 
-        self.key_grid_revealer = Gtk.Revealer()
-        self.key_grid_revealer.add(self.key_grid)
-
-        self.key_info_grid = Gtk.Grid()
-        self.key_info_grid.props.name = "key-info-grid"
-        self.key_info_grid.props.column_spacing = 15
-        self.key_info_grid.props.expand = True
-        self.key_info_grid.props.halign = Gtk.Align.END
-        self.key_info_grid.props.valign = Gtk.Align.FILL
-
-        self.active_app_image = Gtk.Image()
-        self.active_app_image.props.expand = True
-        self.active_app_revealer = Gtk.Revealer()
-        self.active_app_revealer.add(self.active_app_image)
-        self.key_info_grid.attach(self.active_app_revealer, 0, 0, 1, 1)
-
-        self.props.name = name
         self.props.expand = True
         self.props.halign = Gtk.Align.END
         self.props.valign = Gtk.Align.FILL
@@ -122,28 +102,15 @@ class KeyDisplayContainer(Gtk.Grid):
         self.props.margin_bottom = 10
         self.props.margin_left = 15
         self.props.margin_right = 15
-        self.attach(self.key_grid_revealer, 0, 0, 1, 1)
-        self.attach(self.key_info_grid, 1, 0, 1, 1)
+        self.attach(self.key_grid, 0, 0, 1, 1)
 
     def self_remove(self, *args):
-        # logging.info(self.props.name)
         self.destroy()
 
-    def generate_key_grid_child(self):
-        key_grid_child = Gtk.Grid()
-        key_grid_child.props.name = "key-grid"
-        key_grid_child.props.column_spacing = 15
-        key_grid_child.props.expand = True
-        key_grid_child.props.halign = Gtk.Align.END
-        key_grid_child.props.valign = Gtk.Align.FILL
-        
-        self.key_grid.attach(0, 0, 1, 1)
-        return key_grid_child
 
-
-class ContainerRevealer(Gtk.Revealer):
+class ContainerRevealer(Gtk.Box):
     def __init__(self, keyname, widget, id=None, event=None, active_app=None, *args, **kwargs):
-        super().__init__(*args, **kwargs)
+        super().__init__(orientation=Gtk.Orientation.HORIZONTAL, *args, **kwargs)
 
         self.name = keyname
         self.remove_id = None
@@ -154,45 +121,22 @@ class ContainerRevealer(Gtk.Revealer):
         self.active_app = active_app
 
         self.props.name = "container"
-        self.props.transition_duration = 500
-        self.props.transition_type = Gtk.RevealerTransitionType.CROSSFADE
 
-        self.counter = Gtk.Label(self.repeat_key_counter)
+        self.counter = Gtk.Label(str(self.repeat_key_counter))
         self.counter.props.name = "repeat-counter"
         self.counter.props.expand = False
-        # self.counter.props.margin_top = 20
+        self.counter.props.no_show_all = True
         self.counter.props.halign = Gtk.Align.END
         self.counter.props.valign = Gtk.Align.START
         self.counter.get_style_context().add_class(Granite.STYLE_CLASS_CARD)
-        self.counter_revealer = Gtk.Revealer()
-        self.counter_revealer.add(self.counter)
+        self.counter.set_visible(False)
 
-        # key_press_image = Gtk.Image().new_from_icon_name(icon_name="key-press", size=Gtk.IconSize.DND)
-        # key_press_image.props.expand = True
-        # key_press_emblem = Gtk.Grid()
-        # key_press_emblem.props.name = "emblem"
-        # key_press_emblem.props.valign = Gtk.Align.START
-        # key_press_emblem.props.halign = Gtk.Align.END
-        # key_press_emblem.add(key_press_image)
-        # self.key_press_revealer = Gtk.Revealer()
-        # self.key_press_revealer.add(key_press_emblem)
-        # self.key_press_revealer.set_reveal_child(True)
-
-        # key_release_image = Gtk.Image().new_from_icon_name(icon_name="key-release", size=Gtk.IconSize.DND)
-        # key_release_image.props.expand = True
-        # self.key_release_revealer = Gtk.Revealer()
-        # self.key_release_revealer.add(key_release_image)
-        
         self.overlay = Gtk.Overlay()
         self.overlay.add(widget)
-        self.overlay.add_overlay(self.counter_revealer)
-        # self.overlay.add_overlay(self.key_press_revealer)
+        self.overlay.add_overlay(self.counter)
         self.add(self.overlay)
 
-        # self.remove_id = GLib.idle_add(self.self_remove, None)
-
     def self_remove(self, *args):
-        # logging.info("{}:{}".format(self.name, self.id))
         self.destroy()
 
 
@@ -588,7 +532,7 @@ class Settings(Gtk.Grid):
         monitor_key_release = SubSettings(type="checkbutton", name="monitor-key-release", label=None, sublabel=None, separator=False, params=("Key Release",))
         self.app.gio_settings.bind("monitor-key-release", monitor_key_release.checkbutton, "active", Gio.SettingsBindFlags.DEFAULT)
 
-        monitor_repeatkeys = SubSettings(type="checkbutton", name="monitor-repeatkeys", label=None, sublabel=None, separator=False, params=("Key Repeats",))
+        monitor_repeatkeys = SubSettings(type="checkbutton", name="monitor-repeatkeys", label=None, sublabel=None, separator=False, params=("Count repeated keys",))
         monitor_repeatkeys.props.has_tooltip = True
         # monitor_repeatkeys.props.tooltip_text = "Experimental, may cause app freezes/crashes"
         self.app.gio_settings.bind("monitor-repeatkeys", monitor_repeatkeys.checkbutton, "active", Gio.SettingsBindFlags.DEFAULT)

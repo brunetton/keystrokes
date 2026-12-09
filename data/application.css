@@ -29,16 +29,6 @@ decoration-overlay {box-shadow: 0 0 0 1px rgba(0,0,0,0), 0 13px 16px 4px rgba(0,
 .custom-decoration > decoration:backdrop {box-shadow: 0 0 0 1px rgba(0,0,0,0.75), 0 13px 16px 4px rgba(0,0,0,0), 0 3px 4px rgba(0,0,0,0.25), 0 3px 3px -3px rgba(0,0,0,0.45);}
 .custom-decoration-overlay > decoration-overlay:backdrop {box-shadow: 0 -1px rgba(255,255,255,0.04) inset, 0 1px rgba(255,255,255,0.06) inset, 1px 0 rgba(255,255,255,0.014) inset, -1px 0 rgba(255,255,255,0.14) inset;}
 
-@keyframes crossfader {
-    0% { opacity: 0; } 
-    03.33% { opacity: 0; }
-    06.66% { opacity: 0; }
-    09.99% { opacity: 0; }
-    13.33% { opacity: 0; }
-    16.65% { opacity: 0.75; }
-    100% { opacity: 1; }	
-}
-
 .pressed {
     font-weight: bolder;
     color: rgb(42,42,42);
@@ -193,7 +183,6 @@ label#movement {
 label#standby {
     font-size: 300%;
     letter-spacing: 2px;
-    animation: pulsating 2.25s ease-in-out infinite;
     text-shadow: 0px 0px 3px rgba(0, 0, 0, 0.5);
 }
 
@@ -238,28 +227,31 @@ label#standby {
     opacity: 0.5;
 }
 
-@keyframes pulsating {   
-    25% {opacity: 0.25;}
-    75% {opacity: 0.75;}
-    100% {opacity: 1.00;}
-}
-
-label#repeat-counter, grid#emblem {
+/* Note: @accent_color_500 / @accent_color_700 are elementary/Granite palette
+   names, undefined under this theme: the declarations were dropped silently and
+   the repeat counter rendered with no fill at all. Use explicit colors. */
+label#repeat-counter {
     padding: 5px;
     padding-left: 9px;
     padding-right: 9px;
     border-radius: 14px;
     border-style: solid;
     border-width: 1px;
-    border-color: alpha(@accent_color_700, 0.75);
-    background-color: @accent_color_500;
+    border-color: #0d2a5c;
+    background-color: #16407f;
+    color: #ffffff;
+    font-weight: bold;
 }
 
 grid#emblem {
+    padding: 5px;
+    padding-left: 9px;
+    padding-right: 9px;
+    border-radius: 14px;
     border-style: solid;
     border-width: 1px;
-    border-color: alpha(@accent_color_700, 0.25);
-    background-color: @accent_color_500;
+    border-color: #0d2a5c;
+    background-color: #16407f;
 }
 
 
@@ -278,23 +270,4 @@ frame#settings-group-frame {
     /* font-style: italic; */
     font-size: 0.9em;
     color: gray;
-}
-
-.animate-released {
-    animation: pressed-effect 1.25s ease-in-out infinite;
-}
-
-@keyframes pressed-effect {
-    25% {
-        margin: 4px;
-    	/* transform: scale(1.125); */
-	}
-    50% {
-        margin: 0px;
-	    /* transform: scale(1.0); */
-	}
-    75% {
-        margin: 2px;
-    	/* transform: scale(0.95); */
-	}
 }

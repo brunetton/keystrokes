@@ -183,21 +183,21 @@ def get_app_by_window_id(window_id):
         window = display.create_resource_object('window', window_id)
 
         if window.get_full_property(BAMF_DESKTOP_FILE, 0):
-            encoding = chardet.detect(window.get_full_property(BAMF_DESKTOP_FILE, 0).value)['encoding']
-            bamf_desktop_file = window.get_full_property(BAMF_DESKTOP_FILE, 0).value.replace(b'\x00',b' ').decode(encoding).lower()
+            encoding = chardet.detect(window.get_full_property(BAMF_DESKTOP_FILE, 0).value)['encoding'] or 'utf-8'
+            bamf_desktop_file = window.get_full_property(BAMF_DESKTOP_FILE, 0).value.replace(b'\x00',b' ').decode(encoding, 'replace').lower()
         
         if window.get_full_property(GTK_APPLICATION_ID, 0):
-            encoding = chardet.detect(window.get_full_property(GTK_APPLICATION_ID, 0).value)['encoding']
-            gtk_application_id = window.get_full_property(GTK_APPLICATION_ID, 0).value.replace(b'\x00',b' ').decode(encoding).lower()
+            encoding = chardet.detect(window.get_full_property(GTK_APPLICATION_ID, 0).value)['encoding'] or 'utf-8'
+            gtk_application_id = window.get_full_property(GTK_APPLICATION_ID, 0).value.replace(b'\x00',b' ').decode(encoding, 'replace').lower()
         
         if window.get_full_property(WM_CLASS, 0):
-            encoding = chardet.detect(window.get_full_property(WM_CLASS, 0).value)['encoding']
-            wm_class = window.get_full_property(WM_CLASS, 0).value.replace(b'\x00',b' ').decode(encoding).lower()
+            encoding = chardet.detect(window.get_full_property(WM_CLASS, 0).value)['encoding'] or 'utf-8'
+            wm_class = window.get_full_property(WM_CLASS, 0).value.replace(b'\x00',b' ').decode(encoding, 'replace').lower()
         
         if window.get_full_property(WM_NAME, 0):
-            encoding = chardet.detect(window.get_full_property(WM_NAME, 0).value)['encoding']
+            encoding = chardet.detect(window.get_full_property(WM_NAME, 0).value)['encoding'] or 'utf-8'
             try:
-                wm_name = window.get_full_property(WM_NAME, 0).value.decode(encoding).lower()
+                wm_name = window.get_full_property(WM_NAME, 0).value.decode(encoding, 'replace').lower()
             except:
                 wm_name = window.get_full_property(WM_NAME, 0).value.decode("utf-8").lower()
 
@@ -234,35 +234,38 @@ def get_app_by_window_id(window_id):
             app_exec = all_apps[key][4]
             flatpak = all_apps[key][5]
 
+            matched = False
+
             if bamf_desktop_file:
-                if os.path.basename(bamf_desktop_file) == os.path.basename(desktop_file_path):
-                    running_app = [app_name_ori, app_icon_ori, startup_wm_class_ori, no_display, desktop_file_path_ori, app_exec, flatpak]
-                    break
-                    
-            elif gtk_application_id:
-                if gtk_application_id == app_icon:
-                    running_app = [app_name_ori, app_icon_ori, startup_wm_class_ori, no_display, desktop_file_path_ori, app_exec, flatpak]
-                    break
+                matched = os.path.basename(bamf_desktop_file) == os.path.basename(desktop_file_path)
 
-            elif wm_name:
-                if " - " in wm_name:
-                    wm_name = wm_name.split(" - ")[-1]
-                if wm_name == app_name or wm_name == startup_wm_class or wm_name in app_icon:
-                    running_app = [app_name_ori, app_icon_ori, startup_wm_class_ori, no_display, desktop_file_path_ori, app_exec, flatpak]
-                    break
+            if not matched and gtk_application_id:
+                matched = gtk_application_id == app_icon
 
-            elif wm_class:
-                wm_class_keys = wm_class.split(",")
-                for wm_class_key in wm_class_keys:
-                    if wm_class_key != '':
-                        if wm_class_key.lower() in app_icon or wm_class_key.lower() in app_exec:
-                            running_app = [app_name_ori, app_icon_ori, startup_wm_class_ori, no_display, desktop_file_path_ori, app_exec, flatpak]
+            if not matched and wm_name:
+                window_name = wm_name.split(" - ")[-1] if " - " in wm_name else wm_name
+                matched = window_name == app_name or window_name == startup_wm_class or window_name in app_icon
+
+            if not matched and wm_class:
+                exec_name = os.path.basename(app_exec.split()[0]) if app_exec else None
+                icon_name = app_icon.split(".")[-1] if app_icon else None
+                candidates = {app_name, startup_wm_class, exec_name, icon_name}
+
+                for wm_class_key in wm_class.split():
+                    if wm_class_key in candidates:
+                        matched = True
+                        break
+                    if "-" in wm_class_key:
+                        for wm_class_subkey in wm_class_key.split("-"):
+                            if wm_class_subkey in candidates:
+                                matched = True
+                                break
+                        if matched:
                             break
-                        elif "-" in wm_class_key:
-                            for wm_class_subkey in wm_class_key.split("-"):
-                                if wm_class_subkey.lower() == app_name or wm_class_subkey.lower() == startup_wm_class or wm_class_subkey.lower() in app_icon:
-                                    running_app = [app_name_ori, app_icon_ori, startup_wm_class_ori, no_display, desktop_file_path_ori, app_exec, flatpak]
-                                    break
+
+            if matched:
+                running_app = [app_name_ori, app_icon_ori, startup_wm_class_ori, no_display, desktop_file_path_ori, app_exec, flatpak]
+                break
         display = None
         window = None
         return running_app

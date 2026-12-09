@@ -136,3 +136,6 @@ build-dir/
 # Meson
 build/
 
+
+# Local install prefix used by `ninja -C build install`
+bin/

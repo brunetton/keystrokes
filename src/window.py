@@ -5,7 +5,13 @@ from typing import final
 import gi
 gi.require_version('Handy', '1')
 gi.require_version('Gtk', '3.0')
-from gi.repository import Gtk, Handy, GLib, Gdk
+from gi.repository import Gtk, Handy, GLib, Gdk, Gio
+
+try:
+    gi.require_version('AyatanaAppIndicator3', '0.1')
+    from gi.repository import AyatanaAppIndicator3
+except (ValueError, ImportError):
+    AyatanaAppIndicator3 = None
 
 from datetime import date, datetime
 from time import sleep
@@ -27,9 +33,6 @@ class KeystrokesWindow(Handy.ApplicationWindow):
     key_listener = None
     mouse_listener = None
 
-    display_cleaner_thread = None
-    stop_display_cleaner_thread = False
-
     last_key = None
     last_key_id = None
     last_active_app = None
@@ -37,8 +40,7 @@ class KeystrokesWindow(Handy.ApplicationWindow):
     active_app = None
 
     key_ids = {}
-
-    repeat_key_counter = 0
+    key_timeouts = {}
 
     key_press_timestamp = datetime.now()
     key_press_timestamp_old = datetime.now()
@@ -50,8 +52,6 @@ class KeystrokesWindow(Handy.ApplicationWindow):
     repeated_key = None
 
     app_startup = True
-
-    key_displays_grid_idx = 0
 
     mouse_distance = 0
 
@@ -68,11 +68,11 @@ class KeystrokesWindow(Handy.ApplicationWindow):
         self.standby_revealer = self.generate_standby_revealer()
         self.movement_revealer = self.generate_movement_revealer()
 
-        self.key_displays_grid = Gtk.Grid()
-        
+        self.key_display = KeyDisplayContainer()
+
         self.grid = Gtk.Grid()
         self.grid.props.expand = True
-        self.grid.attach(self.key_displays_grid, 0, 0, 1, 1)
+        self.grid.attach(self.key_display, 0, 0, 1, 1)
         self.grid.attach(self.standby_revealer, 0, 0, 1, 1)
         self.grid.attach(self.movement_revealer, 0, 0, 1, 1)
 
@@ -82,15 +82,31 @@ class KeystrokesWindow(Handy.ApplicationWindow):
 
         window_handle = Handy.WindowHandle()
         window_handle.add(overlay)
+        self.window_handle = window_handle
+        window_handle.connect("button-press-event", self.show_window_controls)
 
         self.add(window_handle)
         self.props.name = "main"
+
+        # One provider, reloaded on every transparency change, and one-time
+        # signal connections: setup_ui() is called again by the settings slider.
+        self.css_provider = Gtk.CssProvider()
+        self.get_style_context().add_provider(self.css_provider, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
+        self.connect("button-press-event", self.show_window_controls)
+        self.connect("configure-event", self.on_configure_event)
+
+        # Session-only pause flag: never written to gsettings, reset at launch.
+        self.keys_paused = False
+
         self.setup_ui()
         self.show_all()
         self.set_resizable(False)
         self.set_keep_above(True)
         self.set_size_request(200, 180)
         self.reposition()
+        # Keep a reference on the instance: an indicator that is not referenced
+        # from Python gets collected and silently disappears from the tray.
+        self.tray_indicator = self.generate_tray_indicator()
         if self.app.window_manager is not None:
             self.app.window_manager._run(callback=self.on_active_window_changed)
         
@@ -104,17 +120,33 @@ class KeystrokesWindow(Handy.ApplicationWindow):
     def setup_ui(self, transparency_value=None):
         if transparency_value is None:
             transparency_value = float(self.app.gio_settings.get_int("display-transparency")/100)
-        css = "window#main.background {background-color: rgba(0,0,0," + str(transparency_value) + ");}"
-        css_provider = Gtk.CssProvider()
-        css_provider.load_from_data(bytes(css.encode()))
-        self.get_style_context().add_provider(css_provider, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
+
+        # Paint the window ourselves and use an RGBA visual, otherwise the alpha
+        # of the CSS background is dropped by X and the window stays opaque.
+        # set_visual() only works before the window is realized.
+        if not self.get_realized():
+            screen = self.get_screen()
+            if screen.is_composited():
+                rgba_visual = screen.get_rgba_visual()
+                if rgba_visual is not None:
+                    self.set_visual(rgba_visual)
+            self.set_app_paintable(True)
+
+        # For a GTK/CSD window the whole window area is painted by the
+        # "decoration" node, the window node only covers the content area.
+        # Style the decoration so the full surface follows display-transparency,
+        # and keep the window node itself transparent to avoid double alpha.
+        css = (
+            "window#main.background {background-color: transparent;}"
+            "window#main decoration {"
+            "background-color: rgba(0,0,0," + str(transparency_value) + ");"
+            "border-color: transparent;"
+            "border-radius: 16px;}"
+        )
+        self.css_provider.load_from_data(bytes(css.encode()))
 
         if self.app.gio_settings.get_value("sticky-mode"):
             self.stick()
-
-        self.connect("button-press-event", self.show_window_controls)
-        # self.connect("screen-changed", self.on_screen_changed)
-        self.connect("configure-event", self.on_configure_event)
 
     def generate_headerbar(self):
         settings_button = Gtk.Button(image=Gtk.Image().new_from_icon_name("settings-symbolic", Gtk.IconSize.SMALL_TOOLBAR))
@@ -126,8 +158,8 @@ class KeystrokesWindow(Handy.ApplicationWindow):
         settings_button.get_style_context().add_class("titlebutton")
         settings_button.connect("clicked", self.on_settings_clicked)
         self.settings_revealer = Gtk.Revealer()
-        self.settings_revealer.props.transition_duration = 250
-        self.settings_revealer.props.transition_type = Gtk.RevealerTransitionType.CROSSFADE
+        self.settings_revealer.props.transition_duration = 0
+        self.settings_revealer.props.transition_type = Gtk.RevealerTransitionType.NONE
         self.settings_revealer.add(settings_button)
 
         header = Handy.HeaderBar()
@@ -138,9 +170,9 @@ class KeystrokesWindow(Handy.ApplicationWindow):
         header.props.spacing = 0
         header.props.has_subtitle = False
         header.props.show_close_button = False
-        header.props.decoration_layout = "close:"
+        header.props.decoration_layout = ""
         header.get_style_context().add_class(Gtk.STYLE_CLASS_FLAT)
-        header.pack_end(self.settings_revealer)
+        header.pack_start(self.settings_revealer)
 
         return header
 
@@ -150,6 +182,8 @@ class KeystrokesWindow(Handy.ApplicationWindow):
         standby_label.props.expand = True
         standby_label.props.halign = standby_label.props.valign = Gtk.Align.CENTER
         standby_revealer = Gtk.Revealer()
+        standby_revealer.props.transition_duration = 0
+        standby_revealer.props.transition_type = Gtk.RevealerTransitionType.NONE
         standby_revealer.add(standby_label)
         standby_revealer.set_reveal_child(True)
         return standby_revealer
@@ -173,6 +207,8 @@ class KeystrokesWindow(Handy.ApplicationWindow):
         movements_grid.attach(movements_image, 0, 0, 1, 1)
         movements_grid.attach(self.movement_label, 0, 0, 1, 1)
         movement_revealer = Gtk.Revealer()
+        movement_revealer.props.transition_duration = 0
+        movement_revealer.props.transition_type = Gtk.RevealerTransitionType.NONE
         movement_revealer.props.name = "movement-revealer"
         movement_revealer.props.expand = True
         movement_revealer.props.halign = Gtk.Align.CENTER
@@ -183,6 +219,123 @@ class KeystrokesWindow(Handy.ApplicationWindow):
         movement_revealer.props.margin_right = 15
         movement_revealer.add(movements_grid)
         return movement_revealer
+
+    def generate_tray_indicator(self):
+        """StatusNotifierItem living as long as the app, independent of the window."""
+        if AyatanaAppIndicator3 is None:
+            logging.warning("AyatanaAppIndicator3 is not available, tray icon disabled")
+            return None
+
+        indicator = AyatanaAppIndicator3.Indicator.new(
+            self.app.app_id,
+            "input-keyboard-symbolic",
+            AyatanaAppIndicator3.IndicatorCategory.APPLICATION_STATUS,
+        )
+        indicator.set_status(AyatanaAppIndicator3.IndicatorStatus.ACTIVE)
+
+        menu = Gtk.Menu()
+
+        # Session-only pause toggle. Deliberately NOT bound to
+        # monitor-key-press: pausing must never touch gsettings, the persistent
+        # preference stays under the control of the settings window.
+        self.tray_pause_item = Gtk.CheckMenuItem(label="Pause")
+        self.tray_pause_item.set_active(False)
+        self.tray_pause_item.connect("toggled", self.on_tray_pause_toggled)
+        menu.append(self.tray_pause_item)
+
+        settings_item = Gtk.MenuItem(label="Settings")
+        # Reuse the exact code path used by the headerbar gear button.
+        settings_item.connect("activate", self.on_settings_clicked)
+        menu.append(settings_item)
+
+        menu.append(Gtk.SeparatorMenuItem())
+
+        quit_item = Gtk.MenuItem(label="Quit")
+        quit_item.connect("activate", self.on_tray_quit)
+        menu.append(quit_item)
+
+        menu.show_all()
+        indicator.set_menu(menu)
+        # The menu must stay referenced too.
+        self.tray_menu = menu
+
+        # Keep the reference before updating the icon: update_tray_icon() reads
+        # self.tray_indicator, which does not exist yet on the caller side.
+        self.tray_indicator = indicator
+        self.app.gio_settings.connect("changed::monitor-key-press", self.on_tray_monitor_key_press_changed)
+        self.update_tray_icon()
+        self.update_tray_pause_item()
+        return indicator
+
+    def keys_displayed(self):
+        """Effective state: persistent preference AND not paused for this session."""
+        return self.app.gio_settings.get_boolean("monitor-key-press") and not self.keys_paused
+
+    def update_tray_icon(self, *args):
+        indicator = getattr(self, "tray_indicator", None)
+        if indicator is None:
+            return
+        if self.keys_displayed():
+            indicator.set_icon_full("input-keyboard-symbolic", "Keystrokes: keys displayed")
+        else:
+            indicator.set_icon_full("media-playback-pause-symbolic", "Keystrokes: paused")
+
+    def update_tray_pause_item(self, *args):
+        item = getattr(self, "tray_pause_item", None)
+        if item is None:
+            return
+        # Avoid re-entering on_tray_pause_toggled while syncing the widget.
+        item.handler_block_by_func(self.on_tray_pause_toggled)
+        item.set_active(self.keys_paused)
+        item.set_label("Resume" if self.keys_paused else "Pause")
+        item.handler_unblock_by_func(self.on_tray_pause_toggled)
+
+    def set_paused(self, paused):
+        """Apply the session pause: hide/show the display window, then sync icon."""
+        self.keys_paused = bool(paused)
+        self.update_tray_pause_item()
+
+        if self.keys_paused:
+            # Remember where the window was so the resume puts it back there
+            # even with auto-position off (the WM may re-place a re-mapped
+            # floating window).
+            self.paused_position = self.get_position()
+            # The display window must actually leave the screen, the tray item
+            # and the settings dialog are independent of it.
+            self.hide()
+        else:
+            self.show()
+            # Geometry is only valid once mapped: restore the position through
+            # the existing positioning code instead of duplicating it.
+            GLib.idle_add(self.restore_after_resume)
+
+        self.update_tray_icon()
+
+    def restore_after_resume(self):
+        self.reposition()
+        paused_position = getattr(self, "paused_position", None)
+        if paused_position is not None and not self.app.gio_settings.get_boolean("auto-position"):
+            self.move(*paused_position)
+        return False
+
+    def on_tray_pause_toggled(self, item):
+        self.set_paused(item.get_active())
+
+    def on_tray_monitor_key_press_changed(self, settings, key):
+        self.update_tray_icon()
+
+    def on_tray_quit(self, *args):
+        settings_dialog = getattr(self, "settings_dialog", None)
+        if settings_dialog is not None:
+            settings_dialog.destroy()
+
+        indicator = getattr(self, "tray_indicator", None)
+        if indicator is not None:
+            # Unregister the StatusNotifierItem explicitly, the app is leaving.
+            indicator.set_status(AyatanaAppIndicator3.IndicatorStatus.PASSIVE)
+
+        self.destroy()
+        self.app.quit()
 
     def generate_settings_dialog(self, *args):
 
@@ -318,11 +471,16 @@ class KeystrokesWindow(Handy.ApplicationWindow):
         # self.key_info_grid.attach(self.active_app_image, d, 0, 1, 1)
         ...
 
-    def show_window_controls(self, *args):
-        self.header.props.show_close_button = True
+    def show_window_controls(self, widget, event=None):
+        if event is not None and event.button == 3:
+            existing_dialog = getattr(self, "settings_dialog", None)
+            if existing_dialog is None or not existing_dialog.get_visible():
+                self.generate_settings_dialog()
+            return False
+
         self.settings_revealer.set_reveal_child(True)
-        GLib.timeout_add(5000, self.header.set_show_close_button, False)
         GLib.timeout_add(5000, self.settings_revealer.set_reveal_child, False)
+        return False
 
     def on_n_monitor_changed(self, display, monitor, event_type):
         logging.info((event_type, monitor))
@@ -360,49 +518,10 @@ class KeystrokesWindow(Handy.ApplicationWindow):
 
     def on_active_window_changed(self, window_id):
 
-        @utils.run_async
-        def queue_key_display_remove(key_display, *args):
-            while len(key_display.key_grid.get_children()) != 0:
-                sleep(0.25)
-            else:
-                GLib.idle_add(key_display.self_remove, None)
-
         app_data = self.app.utils.get_app_by_window_id(window_id)
 
         if app_data is not None and len(app_data) != 0:
             self.active_app = app_data[0]
-
-            # app startup
-            if not self.app_startup and self.active_app != "Keystrokes":
-
-                key_displays = [child for child in self.key_displays_grid.get_children() if (isinstance(child, Gtk.Grid) and hasattr(child, 'active'))]
-
-                # logging.info("len(key_displays):{0}".format(len(key_displays)))
-
-                if len(key_displays) == 0:
-                    key_display_grid = KeyDisplayContainer(self.active_app, True)
-                    key_display_grid.active_app_image.set_from_icon_name(icon_name=app_data[1], size=Gtk.IconSize.DND)
-                    key_display_grid.active_app_image.set_pixel_size(48)
-                    self.key_displays_grid.attach(key_display_grid, 0, self.key_displays_grid_idx, 1, 1)
-                    self.key_displays_grid.show_all()
-                    self.key_displays_grid_idx += 1
-                
-                else:
-                    active_key_display = [child for child in self.key_displays_grid.get_children() if (isinstance(child, Gtk.Grid) and hasattr(child, 'active') and child.active is True)]
-                    if len(active_key_display) != 0:
-                        active_key_display = active_key_display[0]
-
-                        if self.active_app != active_key_display.props.name:
-                            
-                            active_key_display.active = False
-                            queue_key_display_remove(active_key_display)
-
-                            key_display_grid = KeyDisplayContainer(self.active_app, True)
-                            key_display_grid.active_app_image.set_from_icon_name(icon_name=app_data[1], size=Gtk.IconSize.DND)
-                            key_display_grid.active_app_image.set_pixel_size(48)
-                            self.key_displays_grid.attach(key_display_grid, 0, self.key_displays_grid_idx, 1, 1)
-                            self.key_displays_grid.show_all()
-                            self.key_displays_grid_idx += 1
 
         self.app_startup = False
 
@@ -416,6 +535,8 @@ class KeystrokesWindow(Handy.ApplicationWindow):
       
     def on_event(self):
         GLib.idle_add(self.reposition, None)
+        if self.active_app is None:
+            return False
         if self.app.app_id.split(".")[-1].lower() in self.active_app.lower():
             return False
         else:
@@ -454,7 +575,7 @@ class KeystrokesWindow(Handy.ApplicationWindow):
             ...
     
     def on_key_press(self, key):
-        if self.app.gio_settings.get_value("monitor-key-press"):
+        if self.keys_displayed():
             self.on_key_event(key, "pressed")
 
     def on_key_release(self, key):
@@ -471,8 +592,8 @@ class KeystrokesWindow(Handy.ApplicationWindow):
                     self.mouse_moving = False
                     self.movement_revealer.set_reveal_child(False)
                     sleep(0.25)
-                    key_display = [child for child in self.key_displays_grid.get_children() if (isinstance(child, Gtk.Grid) and hasattr(child, 'active') and child.active is True)]
-                    if len(key_display) == 0 or len(key_display[0].key_grid.get_children()) == 0:
+                    self.movement_revealer.set_reveal_child(False)
+                    if not self.key_ids:
                         self.standby_revealer.set_reveal_child(True)
 
                     self.grid.remove(self.movement_revealer)
@@ -488,9 +609,7 @@ class KeystrokesWindow(Handy.ApplicationWindow):
             
         if self.app.gio_settings.get_value("monitor-movements"):
 
-            key_display = [child for child in self.key_displays_grid.get_children() if (isinstance(child, Gtk.Grid) and hasattr(child, 'active') and child.active is True and child.key_grid_revealer.is_visible())]
-
-            if len(key_display) == 0:
+            if not self.key_ids:
                 self.movement_revealer.set_reveal_child(True)
                 self.standby_revealer.set_reveal_child(False)
             else:
@@ -532,9 +651,15 @@ class KeystrokesWindow(Handy.ApplicationWindow):
                 except AttributeError:
                     pass
 
-    def add_key(self, data):
+    def add_key(self, key, key_type, shape_type, event, active_app):
 
-        key_display, key, key_type, shape_type, id, event, active_app = data
+        if self.app.gio_settings.get_value("monitor-repeatkeys") and key == self.last_key and self.last_key_id in self.key_ids:
+            container = self.key_ids[self.last_key_id]
+            container.repeat_key_counter += 1
+            container.counter.set_text(str(container.repeat_key_counter))
+            container.counter.set_visible(True)
+            self.restart_key_timeout(self.last_key_id)
+            return False
 
         if shape_type == "square":
             if key_type == "mouse":
@@ -543,19 +668,47 @@ class KeystrokesWindow(Handy.ApplicationWindow):
                 widget = KeySquareContainer(key, key_type, event)
         else:
             widget = KeyRectangleContainer(key, key_type, event)
-        
-        key_display.key_grid.add(ContainerRevealer(key, widget, id, event, active_app))
-        key_display.key_grid.show_all()
 
-        for child in key_display.key_grid.get_children():
-            if isinstance(child, Gtk.Revealer):
-                child.set_reveal_child(True)
-        
-        self.key_ids[id] = widget.get_parent().get_parent()
+        key_id = uuid4().hex
+        container = ContainerRevealer(key, widget, key_id, event, active_app)
+
+        self.key_display.key_grid.add(container)
+        container.show_all()
+        container.counter.set_visible(False)
+
+        self.key_ids[key_id] = container
 
         self.last_key = key
-        self.last_key_id = id
+        self.last_key_id = key_id
         self.last_active_app = active_app
+
+        self.restart_key_timeout(key_id)
+        return False
+
+    def restart_key_timeout(self, key_id):
+        old_source = self.key_timeouts.pop(key_id, None)
+        if old_source is not None:
+            GLib.source_remove(old_source)
+        self.key_timeouts[key_id] = GLib.timeout_add(
+            self.app.gio_settings.get_int("display-timeout"), self.remove_key, key_id
+        )
+
+    def remove_key(self, key_id):
+        self.key_timeouts.pop(key_id, None)
+
+        container = self.key_ids.pop(key_id, None)
+        if container is not None:
+            container.destroy()
+
+        if key_id == self.last_key_id:
+            self.last_key = None
+            self.last_key_id = None
+
+        if not self.key_ids:
+            self.standby_revealer.set_reveal_child(True)
+            self.reposition()
+
+        return False
 
     def queue_to_display(self, data):
         '''
@@ -565,140 +718,17 @@ class KeystrokesWindow(Handy.ApplicationWindow):
         then convert it back into list and individual variables
         key, key_type, shape_type, event, active_app = list(data)[0]
         '''
-        
+
         key, key_type, shape_type, event, active_app = list(data)[0]
 
-        @utils.run_async
-        def add(key_display, id, *args):
+        # While paused nothing is displayed at all, whatever the event type.
+        if self.keys_paused:
+            return
 
+        if (event == "pressed" and self.app.gio_settings.get_value("monitor-key-press")) or (event == "clicked" and self.app.gio_settings.get_value("monitor-clicks")) or (event == "scroll" and self.app.gio_settings.get_value("monitor-scrolls")):
             self.standby_revealer.set_reveal_child(False)
             self.movement_revealer.set_reveal_child(False)
-            sleep(0.25)
-            key_display.active_app_revealer.set_reveal_child(True)
-            key_display.key_grid_revealer.set_visible(True)
-            sleep(0.25)
-            key_display.key_grid_revealer.set_reveal_child(True)
-            
-            if self.app.gio_settings.get_value("monitor-repeatkeys") and key == self.last_key and active_app == self.last_active_app:
-                self.key_ids[self.last_key_id].repeat_key = True
-                self.key_ids[self.last_key_id].counter_revealer.set_reveal_child(True)
-                self.key_ids[self.last_key_id].repeat_key_counter += 1
-                self.key_ids[self.last_key_id].counter.set_text(str(self.key_ids[self.last_key_id].repeat_key_counter))
-
-            elif self.app.gio_settings.get_value("monitor-repeatkeys") and key != self.last_key or not self.app.gio_settings.get_value("monitor-repeatkeys"):
-                GLib.idle_add(self.add_key, (key_display, key, key_type, shape_type, id, event, active_app))
-
-            if self.display_cleaner_thread is None:
-                self.run_display_cleaner()
-
-        @utils.run_async
-        def released(*args):
-            sleep(0.5)
-            for key_id in self.key_ids.keys():
-                if event + key + active_app + self.key_ids[key_id].event + self.key_ids[key_id].name + self.key_ids[key_id].active_app == "released" + key + active_app + "pressed" + key + active_app:
-                    self.key_ids[key_id].overlay.get_child().get_style_context().add_class("animate-released")
-                    break
-        
-        # press
-        # release
-        # press + release
-        # press + repeat
-        # release + repeat
-        # press + release + repeat
-
-        id = uuid4().hex
-        
-        if (event == "pressed" and self.app.gio_settings.get_value("monitor-key-press")) or (event == "clicked" and self.app.gio_settings.get_value("monitor-clicks")) or (event == "scroll" and self.app.gio_settings.get_value("monitor-scrolls")):
-            add(self.get_key_display(active_app), id)
-            
-        elif event == "released" and self.app.gio_settings.get_value("monitor-key-release"):
-            released()
-
-    def get_key_display(self, active_app):
-        try:
-            key_display = [child for child in self.key_displays_grid.get_children() if (isinstance(child, Gtk.Grid) and hasattr(child, 'active_app') and child.active_app == active_app)]
-            if len(key_display) != 0:
-                return key_display[0]
-        except:
-            key_display = [child for child in self.key_displays_grid.get_children() if (isinstance(child, Gtk.Grid) and hasattr(child, 'active') and child.active is True)]
-            if len(key_display) != 0:
-                return key_display[0]
-
-    def run_display_cleaner(self):
-
-        timeout = datetime.now()
-        # timeout = 0
-        
-        def init_manager():
-            while True:
-                logging.info("loop")
-                sleep(self.app.gio_settings.get_int("display-timeout")/1000)
-
-                if len(self.key_ids) != 0:
-
-                    first_value = list(self.key_ids.keys())[0]
-                    first_key_container = self.key_ids[first_value]
-                    
-                    try:
-                        second_value = list(self.key_ids.keys())[1]
-                        second_key_container = self.key_ids[second_value]
-                        if first_key_container.repeat_key and not second_key_container.repeat_key:
-                            first_key_container.repeat_key = False
-                            logging.info("stopped repeating")
-                    except:
-                        second_value = None
-
-                    # logging.info("first:{}, second:{}, repeat:{}".format(first_value,second_value))
-
-                    if not first_key_container.repeat_key:
-                        logging.info("not repeating")
-                        sleep(0.125)
-                        first_key_container.set_reveal_child(False)
-                        sleep(0.125)
-                        GLib.idle_add(first_key_container.self_remove, None)
-                        try:
-                            del self.key_ids[first_value]
-                        except:
-                            pass
-                        finally:
-                            self.last_key = None
-                            self.last_key_id = None
-
-                        # sleep(0.25)
-
-                        if len(self.key_ids) == 0:
-                            logging.info("key_ids zero")
-                            sleep(0.25)
-                            key_display = [child for child in self.key_displays_grid.get_children() if (isinstance(child, Gtk.Grid) and hasattr(child, 'active') and child.active is True)]
-                            if len(key_display) != 0:
-                                key_display = key_display[0]
-
-                                if len(key_display.key_grid.get_children()) == 0:
-                                    key_display.key_grid_revealer.set_reveal_child(False)
-                                    sleep(0.25)
-                                    key_display.active_app_revealer.set_reveal_child(False)
-                                    sleep(0.25)
-                                    key_display.key_grid_revealer.set_visible(False)
-                                    sleep(0.25)
-                                    self.standby_revealer.set_reveal_child(True)
-                                    GLib.idle_add(self.reposition, None)
-
-                            self.stop_display_cleaner()
-                            break
-
-                    elif (datetime.now() - timeout).seconds > (self.app.gio_settings.get_int("repeat-timeout")/1000):
-                        logging.info("timeout")
-                        first_key_container.repeat_key = False
-
-        self.display_cleaner_thread = threading.Thread(target=init_manager)
-        self.display_cleaner_thread.daemon = True
-        self.display_cleaner_thread.start()
-
-    def stop_display_cleaner(self):
-        self.stop_display_cleaner_thread = True
-        self.display_cleaner_thread = None
-        self.stop_display_cleaner_thread = False
-        logging.info("stopped")
+            GLib.idle_add(self.add_key, key, key_type, shape_type, event, active_app)
 
     def get_safe_area(self):
         window_width, window_height = self.get_size()

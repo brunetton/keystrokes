@@ -67,7 +67,7 @@
             <description>Only show one key at a time</description>
         </key>
         <key type="i" name="display-timeout">
-            <default>1000</default>
+            <default>800</default>
             <summary>How long to until key is removed</summary>
             <description>How long to until key is removed</description>
         </key>
