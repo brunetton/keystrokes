@@ -78,13 +78,20 @@ class CustomDialog(Gtk.Window):
         self.connect("key-press-event", on_key_press)
 
 
+# A GtkOverlay clips its children to its own allocation, so the repeat counter
+# can only overhang the key bubble if the overlay is larger than the bubble.
+# The bubble is inset by this amount (see ContainerRevealer) and the grid
+# spacing below gives the room back, so keys keep their size, gap and position.
+BADGE_OVERHANG = 6
+
+
 class KeyDisplayContainer(Gtk.Grid):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
 
         self.key_grid = Gtk.Grid()
         self.key_grid.props.name = "key-grid"
-        self.key_grid.props.column_spacing = 15
+        self.key_grid.props.column_spacing = 15 - BADGE_OVERHANG
         self.key_grid.props.expand = True
         self.key_grid.props.halign = Gtk.Align.END
         self.key_grid.props.valign = Gtk.Align.FILL
@@ -93,10 +100,10 @@ class KeyDisplayContainer(Gtk.Grid):
         self.props.halign = Gtk.Align.END
         self.props.valign = Gtk.Align.FILL
         self.props.column_spacing = 15
-        self.props.margin_top = 10
+        self.props.margin_top = 10 - BADGE_OVERHANG
         self.props.margin_bottom = 10
         self.props.margin_left = 15
-        self.props.margin_right = 15
+        self.props.margin_right = 15 - BADGE_OVERHANG
         self.attach(self.key_grid, 0, 0, 1, 1)
 
     def self_remove(self, *args):
@@ -125,6 +132,12 @@ class ContainerRevealer(Gtk.Box):
         self.counter.props.valign = Gtk.Align.START
         self.counter.get_style_context().add_class(Granite.STYLE_CLASS_CARD)
         self.counter.set_visible(False)
+
+        # Reserve BADGE_OVERHANG pixels above and right of the bubble: the
+        # counter then sits on the bubble's outer top-right corner instead of
+        # on top of the key glyph.
+        widget.props.margin_top = BADGE_OVERHANG
+        widget.props.margin_right = BADGE_OVERHANG
 
         self.overlay = Gtk.Overlay()
         self.overlay.add(widget)

@@ -217,16 +217,20 @@ label#standby {
    names, undefined under this theme: the declarations were dropped silently and
    the repeat counter rendered with no fill at all. Use explicit colors. */
 label#repeat-counter {
-    padding: 5px;
-    padding-left: 9px;
-    padding-right: 9px;
-    border-radius: 14px;
+    /* Compact badge: it hangs on the outer top-right corner of a 64x64 key
+       (see BADGE_OVERHANG in custom_widgets.py), so it must stay small enough
+       not to hide the key glyph while keeping two digits readable. */
+    padding: 2px;
+    padding-left: 6px;
+    padding-right: 6px;
+    border-radius: 9px;
     border-style: solid;
     border-width: 1px;
     border-color: #0d2a5c;
     background-color: #16407f;
     color: #ffffff;
     font-weight: bold;
+    font-size: 0.9em;
 }
 
 grid#emblem {
