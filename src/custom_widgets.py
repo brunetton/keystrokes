@@ -31,8 +31,6 @@ class CustomDialog(Gtk.Window):
         self.header = Gtk.HeaderBar()
         self.header.props.show_close_button = False
         self.header.props.title = dialog_title
-        self.header.get_style_context().add_class("default-decoration")
-        self.header.get_style_context().add_class(Gtk.STYLE_CLASS_FLAT)
 
         grid = Gtk.Grid()
         grid.props.expand = True
@@ -69,9 +67,6 @@ class CustomDialog(Gtk.Window):
         else:
             self.set_size_request(150,100)
 
-        self.get_style_context().add_class("rounded")
-        self.get_style_context().add_class("custom-decoration")
-        self.get_style_context().add_class("custom-decoration-overlay")
         self.set_titlebar(self.header)
         self.props.transient_for = parent_window
         # self.props.modal = True
@@ -559,7 +554,7 @@ class Settings(Gtk.Grid):
         self.app.gio_settings.bind("display-timeout", display_timeout.spinbutton, "value", Gio.SettingsBindFlags.DEFAULT)
 
         repeat_timeout = SubSettings(type="spinbutton", name="display-timeout", label="Repeat timeout (ms)", sublabel="How long until repeat stops", separator=True, params=(1000,15000,500))
-        self.app.gio_settings.bind("repeat-timeout", display_timeout.spinbutton, "value", Gio.SettingsBindFlags.DEFAULT)
+        self.app.gio_settings.bind("repeat-timeout", repeat_timeout.spinbutton, "value", Gio.SettingsBindFlags.DEFAULT)
 
         display_transparency = SubSettings(type="spinbutton", name="display-transparency", label="Display transparency", sublabel="Customize window transparency", separator=True, params=(0,100,1))
         display_transparency.spinbutton.connect("value-changed", self.on_spinbutton_activated)
