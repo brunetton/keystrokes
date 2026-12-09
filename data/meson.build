@@ -49,6 +49,7 @@ other_icon_sources = [
   join_paths('icons', 'settings-symbolic' + '.svg'),
   join_paths('icons', 'mouse-left-symbolic.svg'),
   join_paths('icons', 'mouse-right-symbolic.svg'),
+  join_paths('icons', 'mouse-middle-symbolic.svg'),
   join_paths('icons', 'mouse-scrollup-symbolic.svg'),
   join_paths('icons', 'mouse-scrolldown-symbolic.svg'),
   join_paths('icons', 'mouse-scrollleft-symbolic.svg'),

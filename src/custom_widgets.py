@@ -272,6 +272,19 @@ class KeyRectangleContainer(Gtk.Grid):
 
 
 class MouseContainer(Gtk.Grid):
+
+    # Mouse buttons with a dedicated icon. Every other button (middle, extra
+    # buttons) falls back to its name instead of crashing on a missing image.
+    icon_names = {
+        "left": "mouse-left-symbolic",
+        "right": "mouse-right-symbolic",
+        "middle": "mouse-middle-symbolic",
+        "scrollup": "mouse-scrollup-symbolic",
+        "scrolldown": "mouse-scrolldown-symbolic",
+        "scrollleft": "mouse-scrollleft-symbolic",
+        "scrollright": "mouse-scrollright-symbolic",
+    }
+
     def __init__(self, keyname, key_type, event=None, *args, **kwargs):
         super().__init__(*args, **kwargs)
 
@@ -281,24 +294,23 @@ class MouseContainer(Gtk.Grid):
         self.props.halign = self.props.valign = Gtk.Align.CENTER
         self.set_size_request(40, 64)
 
-        if key_type == "mouse":
-            if keyname == "left":
-                self.key_image = Gtk.Image().new_from_icon_name("mouse-left-symbolic", Gtk.IconSize.DND)
-            elif keyname == "right":
-                self.key_image = Gtk.Image().new_from_icon_name("mouse-right-symbolic", Gtk.IconSize.DND)
-            elif keyname == "scrollup":
-                self.key_image = Gtk.Image().new_from_icon_name("mouse-scrollup-symbolic", Gtk.IconSize.DND)
-            elif keyname == "scrolldown":
-                self.key_image = Gtk.Image().new_from_icon_name("mouse-scrolldown-symbolic", Gtk.IconSize.DND)
-            elif keyname == "scrollleft":
-                self.key_image = Gtk.Image().new_from_icon_name("mouse-scrollleft-symbolic", Gtk.IconSize.DND)
-            elif keyname == "scrollright":
-                self.key_image = Gtk.Image().new_from_icon_name("mouse-scrollright-symbolic", Gtk.IconSize.DND)
+        icon_name = self.icon_names.get(keyname) if key_type == "mouse" else None
+
+        if icon_name is not None:
+            self.key_image = Gtk.Image().new_from_icon_name(icon_name, Gtk.IconSize.DND)
             self.key_image.set_pixel_size(48)
             self.key_image.props.name = "single-key"
             self.key_image.props.expand = True
             self.key_image.props.halign = self.key_image.props.valign = Gtk.Align.CENTER
             self.attach(self.key_image, 0, 0, 1, 1)
+        else:
+            self.key_label = Gtk.Label(str(keyname).replace("_", " "))
+            self.key_label.props.name = "single-key"
+            self.key_label.props.expand = True
+            self.key_label.props.halign = self.key_label.props.valign = Gtk.Align.CENTER
+            self.key_label.props.margin_left = 8
+            self.key_label.props.margin_right = 8
+            self.attach(self.key_label, 0, 0, 1, 1)
 
 
 class SettingsGroup(Gtk.Grid):

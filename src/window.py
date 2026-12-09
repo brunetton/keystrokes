@@ -15,7 +15,7 @@ except (ValueError, ImportError):
     AyatanaAppIndicator3 = None
 
 from datetime import date, datetime
-from time import sleep
+from time import sleep, monotonic
 
 from .custom_widgets import *
 from . import utils
@@ -25,6 +25,36 @@ import threading
 
 import logging
 logging.basicConfig(level=logging.INFO, format="%(levelname)s: %(asctime)s, %(funcName)s:%(lineno)d: %(message)s")
+
+# pynput key names of the modifier keys. A held modifier is special-cased: it
+# stays on screen until its own release instead of expiring on display-timeout.
+MODIFIER_KEYS = frozenset((
+    "alt", "alt_l", "alt_r", "alt_gr",
+    "ctrl", "ctrl_l", "ctrl_r",
+    "shift", "shift_l", "shift_r",
+    "cmd", "cmd_l", "cmd_r",
+    "super", "super_l", "super_r",
+    "win", "win_l", "win_r",
+    "meta", "meta_l", "meta_r",
+))
+
+
+def classify_key(key):
+    """Return (name, shape_type, is_modifier) for a pynput key."""
+    try:
+        _key = key.char
+        shape_type = "square"
+    except AttributeError:
+        _key = key.name
+        shape_type = "rectangle"
+    else:
+        # temporary workaround for issue https://github.com/moses-palmer/pynput/issues/215
+        # AltGr (ISO_Level3_Shift) is reported through .char with this vk.
+        if key.vk == 65032:
+            _key = "shift"
+            shape_type = "rectangle"
+    return _key, shape_type, _key in MODIFIER_KEYS
+
 
 class KeystrokesWindow(Handy.ApplicationWindow):
     __gtype_name__ = 'KeystrokesWindow'
@@ -42,6 +72,11 @@ class KeystrokesWindow(Handy.ApplicationWindow):
 
     key_ids = {}
     key_timeouts = {}
+    # (kind, name) -> (key_id, press_time) of a bubble held on screen until
+    # its release: kind is "modifier" for a modifier key, "click" for a mouse
+    # button. The kind keeps namespaces apart (the left arrow key and the left
+    # mouse button are both named "left").
+    held_key_ids = {}
 
     key_press_timestamp = datetime.now()
     key_press_timestamp_old = datetime.now()
@@ -620,28 +655,12 @@ class KeystrokesWindow(Handy.ApplicationWindow):
             self.key_press_timestamp = datetime.now()
             key_type = "keyboard"
 
-            try:
-                _key = key.char
-                shape_type = "square"
-                is_modifier = False
-            except AttributeError:
-                _key = key.name
-                shape_type = "rectangle"
-                is_modifier = True
-            else:
-            # print(Gdk.keyval_name(key.vk))
-                if key.vk:
-                    if key.vk == 65032: #temporary workaround for issue https://github.com/moses-palmer/pynput/issues/215
-                        _key = "shift"
-                        shape_type = "rectangle"
-                        is_modifier = True
-            finally:
-                key = _key
+            key, shape_type, is_modifier = classify_key(key)
 
             # if key == self.last_key:
             #     self.repeat_key_counter += 1
 
-            data = {(key, key_type, shape_type, event, self.active_app)}
+            data = {(key, key_type, shape_type, event, self.active_app, "modifier" if is_modifier else None)}
             self.queue_to_display(data)
 
             # self.last_key = key
@@ -652,8 +671,41 @@ class KeystrokesWindow(Handy.ApplicationWindow):
             self.on_key_event(key, "pressed")
 
     def on_key_release(self, key):
+        # Runs on the pynput listener thread: only idle_add touches GTK.
+        key_name, _, is_modifier = classify_key(key)
+        if is_modifier:
+            # A held modifier always leaves the screen when released, whatever
+            # monitor-key-release says: that preference only decides whether
+            # release events of regular keys are displayed. Queue it even when
+            # no bubble is registered yet: the matching press may still be
+            # waiting in the main loop, and idle sources run in the order they
+            # were added, so add_key() always runs first.
+            GLib.idle_add(self.release_held, ("modifier", key_name))
         if self.app.gio_settings.get_value("monitor-key-release"):
             self.on_key_event(key, "released")
+
+    def release_held(self, held_id):
+        """Remove the bubble of a modifier key or mouse button just released."""
+        entry = self.held_key_ids.pop(held_id, None)
+        if entry is None:
+            return False
+        key_id, press_time = entry
+
+        if held_id[0] == "modifier":
+            # A modifier leaves the screen as soon as it comes back up.
+            self.remove_key(key_id)
+            return False
+
+        # Mouse button: a quick click must still be readable, so keep the
+        # bubble until display-timeout has elapsed since its press. A button
+        # held longer than that is removed right away.
+        elapsed_ms = int((monotonic() - press_time) * 1000)
+        remaining_ms = self.app.gio_settings.get_int("display-timeout") - elapsed_ms
+        if remaining_ms <= 0:
+            self.remove_key(key_id)
+        else:
+            self.key_timeouts[key_id] = GLib.timeout_add(remaining_ms, self.remove_key, key_id)
+        return False
 
     def on_mouse_move(self, x=0, y=0):
 
@@ -694,18 +746,27 @@ class KeystrokesWindow(Handy.ApplicationWindow):
             GLib.idle_add(self.reveal_for_content)
 
     def on_mouse_click(self, x, y, button, pressed):
+        # Runs on the pynput listener thread: only idle_add touches GTK.
+        key = getattr(button, "name", None)
+        if key is None:
+            return
+
+        if not pressed:
+            # A held button always leaves the screen when released, whatever
+            # monitor-clicks says: that preference only decides whether presses
+            # are displayed. Queue it even when no bubble is registered yet:
+            # idle sources run in the order they were added, so the press is
+            # always handled first.
+            GLib.idle_add(self.release_held, ("click", key))
+            return
+
         if self.app.gio_settings.get_value("monitor-clicks"):
             if self.on_event():
                 self.key_press_timestamp = datetime.now()
                 key_type = "mouse"
-                try:
-                    key = button.name
-                    shape_type= "square"
-                except AttributeError:
-                    pass
-                if pressed:
-                    data = {(key, key_type, shape_type, "clicked", self.active_app)}
-                    self.queue_to_display(data)
+                shape_type = "square"
+                data = {(key, key_type, shape_type, "clicked", self.active_app, "click")}
+                self.queue_to_display(data)
 
     def on_mouse_scroll(self, x, y, dx, dy):
         if self.app.gio_settings.get_value("monitor-scrolls"):
@@ -722,19 +783,34 @@ class KeystrokesWindow(Handy.ApplicationWindow):
                         key = "scrollright"
                     shape_type= "square"
                     
-                    data = {(key, key_type, shape_type, "scroll", self.active_app)}
+                    data = {(key, key_type, shape_type, "scroll", self.active_app, None)}
                     self.queue_to_display(data)
                 except AttributeError:
                     pass
 
-    def add_key(self, key, key_type, shape_type, event, active_app):
+    def add_key(self, key, key_type, shape_type, event, active_app, hold_kind=None):
 
-        if self.app.gio_settings.get_value("monitor-repeatkeys") and key == self.last_key and self.last_key_id in self.key_ids:
+        # A modifier repeats its press event while it stays down: keep the
+        # single bubble and never touch the repeat counter.
+        # Only the known held kinds count: anything else is a normal event that
+        # keeps the display-timeout (a truthy/falsy mix-up here once left
+        # scrolls on screen forever).
+        held_id = (hold_kind, key) if hold_kind in ("modifier", "click") else None
+        if hold_kind == "modifier" and held_id in self.held_key_ids:
+            return False
+
+        if hold_kind != "modifier" and self.app.gio_settings.get_value("monitor-repeatkeys") and key == self.last_key and self.last_key_id in self.key_ids:
             container = self.key_ids[self.last_key_id]
             container.repeat_key_counter += 1
             container.counter.set_text(str(container.repeat_key_counter))
             container.counter.set_visible(True)
-            self.restart_key_timeout(self.last_key_id)
+            if held_id is not None:
+                # The same bubble is pressed again: drop its pending timeout
+                # so it stays on screen while the button is held.
+                self.cancel_key_timeout(self.last_key_id)
+                self.held_key_ids[held_id] = (self.last_key_id, monotonic())
+            else:
+                self.restart_key_timeout(self.last_key_id)
             return False
 
         if shape_type == "square":
@@ -758,22 +834,34 @@ class KeystrokesWindow(Handy.ApplicationWindow):
         self.last_key_id = key_id
         self.last_active_app = active_app
 
-        self.restart_key_timeout(key_id)
+        if held_id is not None:
+            # Held key or button: no timeout at all, the bubble is only removed
+            # by release_held() when it comes back up.
+            self.held_key_ids[held_id] = (key_id, monotonic())
+        else:
+            self.restart_key_timeout(key_id)
         # Re-show the window from the main loop: hide-when-idle may have
         # unmapped it while this key was queued.
         self.sync_visibility()
         return False
 
-    def restart_key_timeout(self, key_id):
+    def cancel_key_timeout(self, key_id):
         old_source = self.key_timeouts.pop(key_id, None)
         if old_source is not None:
             GLib.source_remove(old_source)
+
+    def restart_key_timeout(self, key_id):
+        self.cancel_key_timeout(key_id)
         self.key_timeouts[key_id] = GLib.timeout_add(
             self.app.gio_settings.get_int("display-timeout"), self.remove_key, key_id
         )
 
     def remove_key(self, key_id):
         self.key_timeouts.pop(key_id, None)
+
+        for held_id, held_entry in list(self.held_key_ids.items()):
+            if held_entry[0] == key_id:
+                del self.held_key_ids[held_id]
 
         container = self.key_ids.pop(key_id, None)
         if container is not None:
@@ -792,14 +880,14 @@ class KeystrokesWindow(Handy.ApplicationWindow):
 
     def queue_to_display(self, data):
         '''
-        data = {(key, key_type, shape_type, event, self.active_app)}
+        data = {(key, key_type, shape_type, event, self.active_app, hold_kind)}
         receive parameters as set to make the values immutable
 
         then convert it back into list and individual variables
-        key, key_type, shape_type, event, active_app = list(data)[0]
+        key, key_type, shape_type, event, active_app, hold_kind = list(data)[0]
         '''
 
-        key, key_type, shape_type, event, active_app = list(data)[0]
+        key, key_type, shape_type, event, active_app, hold_kind = list(data)[0]
 
         # While paused nothing is displayed at all, whatever the event type.
         if self.keys_paused:
@@ -808,7 +896,7 @@ class KeystrokesWindow(Handy.ApplicationWindow):
         if (event == "pressed" and self.app.gio_settings.get_value("monitor-key-press")) or (event == "clicked" and self.app.gio_settings.get_value("monitor-clicks")) or (event == "scroll" and self.app.gio_settings.get_value("monitor-scrolls")):
             GLib.idle_add(self.standby_revealer.set_reveal_child, False)
             GLib.idle_add(self.movement_revealer.set_reveal_child, False)
-            GLib.idle_add(self.add_key, key, key_type, shape_type, event, active_app)
+            GLib.idle_add(self.add_key, key, key_type, shape_type, event, active_app, hold_kind)
 
     def get_safe_area(self):
         window_width, window_height = self.get_size()
