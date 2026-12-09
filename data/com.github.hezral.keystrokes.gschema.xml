@@ -16,6 +16,11 @@
             <summary>Revert to initial position</summary>
             <description>Revert to initial position</description>
         </key>
+        <key type="b" name="hide-when-idle">
+            <default>false</default>
+            <summary>Hide the window when there is nothing to display</summary>
+            <description>Hide the window when there is nothing to display</description>
+        </key>
         <key type="b" name="fixed-position">
             <default>true</default>
             <summary>Revert to initial fixed position</summary>

@@ -76,8 +76,12 @@ class Application(Gtk.Application):
 
     def do_activate(self):
         if not self.main_window:
+            # KeystrokesWindow already calls show_all() (and hides itself when
+            # hide-when-idle says there is nothing to display yet).
             self.main_window = KeystrokesWindow(application=self)
-        self.main_window.present()
+        # No present(): asking the WM to activate the window steals the focus
+        # from the active app on every launch, and present() re-maps the window
+        # that hide-when-idle just hid.
 
         GLib.timeout_add(500, self.setup_keyboard_listener, None)
         GLib.timeout_add(750, self.setup_mouse_listener, None)

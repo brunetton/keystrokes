@@ -6,6 +6,7 @@ import gi
 gi.require_version('Handy', '1')
 gi.require_version('Gtk', '3.0')
 from gi.repository import Gtk, Handy, GLib, Gdk, Gio
+import cairo
 
 try:
     gi.require_version('AyatanaAppIndicator3', '0.1')
@@ -64,7 +65,6 @@ class KeystrokesWindow(Handy.ApplicationWindow):
 
         self.app = self.props.application
 
-        self.header = self.generate_headerbar()
         self.standby_revealer = self.generate_standby_revealer()
         self.movement_revealer = self.generate_movement_revealer()
 
@@ -76,34 +76,44 @@ class KeystrokesWindow(Handy.ApplicationWindow):
         self.grid.attach(self.standby_revealer, 0, 0, 1, 1)
         self.grid.attach(self.movement_revealer, 0, 0, 1, 1)
 
-        overlay = Gtk.Overlay()
-        overlay.add(self.grid)
-        overlay.add_overlay(self.header)
-
-        window_handle = Handy.WindowHandle()
-        window_handle.add(overlay)
-        self.window_handle = window_handle
-        window_handle.connect("button-press-event", self.show_window_controls)
-
-        self.add(window_handle)
+        # The OSD is a pure display surface: no header, no controls, no mouse
+        # interaction at all. It is drawn from the main window node directly.
+        self.add(self.grid)
         self.props.name = "main"
 
         # One provider, reloaded on every transparency change, and one-time
         # signal connections: setup_ui() is called again by the settings slider.
         self.css_provider = Gtk.CssProvider()
         self.get_style_context().add_provider(self.css_provider, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
-        self.connect("button-press-event", self.show_window_controls)
         self.connect("configure-event", self.on_configure_event)
+        self.connect("map-event", self.on_map_event)
+        self.connect("size-allocate", self.on_size_allocate)
 
         # Session-only pause flag: never written to gsettings, reset at launch.
         self.keys_paused = False
+        # Last known window position, remembered before any hide so that a
+        # later re-show can put the window back where it was.
+        self.last_position = None
+        self.app.gio_settings.connect("changed::hide-when-idle", self.on_hide_when_idle_changed)
 
         self.setup_ui()
         self.show_all()
         self.set_resizable(False)
+        # OSD window: it must never take the focus, otherwise mapping it while
+        # the user types steals the keyboard focus from the active window.
+        # This also covers hide-when-idle: hiding then re-showing the window
+        # between two keys must not move the focus away from the active app.
+        # The window stays clickable/focusable=no: i3 can still move it with
+        # Mod+drag (the drag does not need the window to own the focus).
+        self.set_accept_focus(False)
+        self.set_focus_on_map(False)
+        self.set_can_focus(False)
         self.set_keep_above(True)
         self.set_size_request(200, 180)
         self.reposition()
+        self.restore_input_region()
+        # At startup with hide-when-idle there is nothing to display yet.
+        self.sync_visibility()
         # Keep a reference on the instance: an indicator that is not referenced
         # from Python gets collected and silently disappears from the tray.
         self.tray_indicator = self.generate_tray_indicator()
@@ -148,33 +158,34 @@ class KeystrokesWindow(Handy.ApplicationWindow):
         if self.app.gio_settings.get_value("sticky-mode"):
             self.stick()
 
-    def generate_headerbar(self):
-        settings_button = Gtk.Button(image=Gtk.Image().new_from_icon_name("settings-symbolic", Gtk.IconSize.SMALL_TOOLBAR))
-        settings_button.props.always_show_image = True
-        settings_button.props.can_focus = False
-        settings_button.props.margin = 2
-        # settings_button.set_size_request(16, 16)
-        settings_button.get_style_context().remove_class("image-button")
-        settings_button.get_style_context().add_class("titlebutton")
-        settings_button.connect("clicked", self.on_settings_clicked)
-        self.settings_revealer = Gtk.Revealer()
-        self.settings_revealer.props.transition_duration = 0
-        self.settings_revealer.props.transition_type = Gtk.RevealerTransitionType.NONE
-        self.settings_revealer.add(settings_button)
+    def restore_input_region(self):
+        """Keep the whole window clickable, so i3 can drag it from anywhere.
 
-        header = Handy.HeaderBar()
-        header.props.name = "main"
-        header.props.hexpand = True
-        header.props.valign = Gtk.Align.START
-        header.props.halign = Gtk.Align.FILL
-        header.props.spacing = 0
-        header.props.has_subtitle = False
-        header.props.show_close_button = False
-        header.props.decoration_layout = ""
-        header.get_style_context().add_class(Gtk.STYLE_CLASS_FLAT)
-        header.pack_start(self.settings_revealer)
+        GTK shrinks the X input shape of a CSD window to the inner area, which
+        leaves the outer band click-through: a Mod+drag started there would
+        move the window underneath instead of the OSD. Combining an input
+        region covering the whole window gives its full surface back.
+        """
+        gdk_window = self.get_window()
+        if gdk_window is None:
+            # Not realized yet; the map-event handler applies it later.
+            return False
+        width = gdk_window.get_width()
+        height = gdk_window.get_height()
+        if width > 0 and height > 0:
+            region = cairo.Region(cairo.RectangleInt(0, 0, width, height))
+            gdk_window.input_shape_combine_region(region, 0, 0)
+        return False
 
-        return header
+    def on_map_event(self, widget, event):
+        # GTK recomputes the window shape when it is (re)mapped, which would
+        # clip the input region again.
+        GLib.idle_add(self.restore_input_region)
+        return False
+
+    def on_size_allocate(self, widget, allocation):
+        # Same after every resize.
+        GLib.idle_add(self.restore_input_region)
 
     def generate_standby_revealer(self):
         standby_label = Gtk.Label("•••")
@@ -244,7 +255,8 @@ class KeystrokesWindow(Handy.ApplicationWindow):
         menu.append(self.tray_pause_item)
 
         settings_item = Gtk.MenuItem(label="Settings")
-        # Reuse the exact code path used by the headerbar gear button.
+        # The tray menu is now the only way to open the preferences: the OSD
+        # window itself is transparent to all pointer events.
         settings_item.connect("activate", self.on_settings_clicked)
         menu.append(settings_item)
 
@@ -271,6 +283,63 @@ class KeystrokesWindow(Handy.ApplicationWindow):
         """Effective state: persistent preference AND not paused for this session."""
         return self.app.gio_settings.get_boolean("monitor-key-press") and not self.keys_paused
 
+    def idle_hiding(self):
+        """Persistent preference: hide the window when nothing is displayed."""
+        return self.app.gio_settings.get_boolean("hide-when-idle")
+
+    def has_display_content(self):
+        """True when a key, click, scroll or movement should be on screen."""
+        if self.key_ids:
+            return True
+        if self.mouse_moving:
+            return True
+        return self.movement_revealer.get_reveal_child()
+
+    def show_standby(self):
+        """Reveal the standby placeholder, unless hiding when idle is enabled."""
+        if self.idle_hiding():
+            return
+        self.standby_revealer.set_reveal_child(True)
+
+    def remember_position(self):
+        self.last_position = self.get_position()
+
+    def reveal_for_content(self):
+        """Map the window again after it was hidden for being idle."""
+        if self.keys_paused or self.get_visible():
+            return
+        self.show()
+        # Geometry is only valid once mapped: reuse the existing positioning
+        # code instead of duplicating it.
+        GLib.idle_add(self.restore_after_resume)
+
+    def hide_for_idle(self):
+        if not self.get_visible():
+            return
+        self.remember_position()
+        self.hide()
+
+    def sync_visibility(self):
+        """Apply hide-when-idle: show if there is content, hide otherwise."""
+        if not self.idle_hiding() or self.keys_paused:
+            return
+        if self.has_display_content():
+            self.standby_revealer.set_reveal_child(False)
+            self.reveal_for_content()
+        else:
+            self.hide_for_idle()
+
+    def on_hide_when_idle_changed(self, settings, key):
+        if settings.get_boolean("hide-when-idle"):
+            # The standby placeholder must never appear with this option on.
+            self.standby_revealer.set_reveal_child(False)
+            self.sync_visibility()
+        else:
+            # Back to the current behaviour: placeholder when nothing to show.
+            if not self.has_display_content():
+                self.show_standby()
+            self.reveal_for_content()
+
     def update_tray_icon(self, *args):
         indicator = getattr(self, "tray_indicator", None)
         if indicator is None:
@@ -287,7 +356,6 @@ class KeystrokesWindow(Handy.ApplicationWindow):
         # Avoid re-entering on_tray_pause_toggled while syncing the widget.
         item.handler_block_by_func(self.on_tray_pause_toggled)
         item.set_active(self.keys_paused)
-        item.set_label("Resume" if self.keys_paused else "Pause")
         item.handler_unblock_by_func(self.on_tray_pause_toggled)
 
     def set_paused(self, paused):
@@ -299,11 +367,13 @@ class KeystrokesWindow(Handy.ApplicationWindow):
             # Remember where the window was so the resume puts it back there
             # even with auto-position off (the WM may re-place a re-mapped
             # floating window).
-            self.paused_position = self.get_position()
+            self.remember_position()
             # The display window must actually leave the screen, the tray item
             # and the settings dialog are independent of it.
             self.hide()
-        else:
+        elif not (self.idle_hiding() and not self.has_display_content()):
+            # With hide-when-idle, resuming with nothing to display keeps the
+            # window hidden.
             self.show()
             # Geometry is only valid once mapped: restore the position through
             # the existing positioning code instead of duplicating it.
@@ -313,9 +383,9 @@ class KeystrokesWindow(Handy.ApplicationWindow):
 
     def restore_after_resume(self):
         self.reposition()
-        paused_position = getattr(self, "paused_position", None)
-        if paused_position is not None and not self.app.gio_settings.get_boolean("auto-position"):
-            self.move(*paused_position)
+        last_position = self.last_position
+        if last_position is not None and not self.app.gio_settings.get_boolean("auto-position"):
+            self.move(*last_position)
         return False
 
     def on_tray_pause_toggled(self, item):
@@ -471,17 +541,6 @@ class KeystrokesWindow(Handy.ApplicationWindow):
         # self.key_info_grid.attach(self.active_app_image, d, 0, 1, 1)
         ...
 
-    def show_window_controls(self, widget, event=None):
-        if event is not None and event.button == 3:
-            existing_dialog = getattr(self, "settings_dialog", None)
-            if existing_dialog is None or not existing_dialog.get_visible():
-                self.generate_settings_dialog()
-            return False
-
-        self.settings_revealer.set_reveal_child(True)
-        GLib.timeout_add(5000, self.settings_revealer.set_reveal_child, False)
-        return False
-
     def on_n_monitor_changed(self, display, monitor, event_type):
         logging.info((event_type, monitor))
 
@@ -516,16 +575,30 @@ class KeystrokesWindow(Handy.ApplicationWindow):
             self.reposition()
             ...
 
+    def is_own_app(self, app_name):
+        """True when app_name is this application (the OSD itself)."""
+        if not app_name:
+            return False
+        return self.app.app_id.split(".")[-1].lower() in app_name.lower()
+
     def on_active_window_changed(self, window_id):
 
         app_data = self.app.utils.get_app_by_window_id(window_id)
 
         if app_data is not None and len(app_data) != 0:
-            self.active_app = app_data[0]
+            app_name = app_data[0]
+            # focus_follows_mouse makes i3 report the OSD itself as the active
+            # window as soon as the pointer hovers it, without moving the X
+            # focus. That is not a real app switch: keep the last foreign app
+            # instead, otherwise on_event() would stop displaying keys every
+            # time the pointer crosses the OSD.
+            if not self.is_own_app(app_name):
+                self.active_app = app_name
 
         self.app_startup = False
 
-    def on_settings_clicked(self, button):
+    def on_settings_clicked(self, item):
+        """Reached from the tray menu item only (the OSD has no gear button)."""
         self.generate_settings_dialog()
 
     def on_screen_changed(self, widget, previous_screen):
@@ -537,7 +610,7 @@ class KeystrokesWindow(Handy.ApplicationWindow):
         GLib.idle_add(self.reposition, None)
         if self.active_app is None:
             return False
-        if self.app.app_id.split(".")[-1].lower() in self.active_app.lower():
+        if self.is_own_app(self.active_app):
             return False
         else:
             return True
@@ -594,10 +667,11 @@ class KeystrokesWindow(Handy.ApplicationWindow):
                     sleep(0.25)
                     self.movement_revealer.set_reveal_child(False)
                     if not self.key_ids:
-                        self.standby_revealer.set_reveal_child(True)
+                        GLib.idle_add(self.show_standby)
 
                     self.grid.remove(self.movement_revealer)
-                    
+                    GLib.idle_add(self.sync_visibility)
+
                     break
                 self.before_xy = self.current_xy
         
@@ -616,6 +690,8 @@ class KeystrokesWindow(Handy.ApplicationWindow):
                 self.movement_revealer.set_reveal_child(False)
 
             GLib.idle_add(update_movement, (x, y))
+            # Never touch GTK from this listener thread.
+            GLib.idle_add(self.reveal_for_content)
 
     def on_mouse_click(self, x, y, button, pressed):
         if self.app.gio_settings.get_value("monitor-clicks"):
@@ -683,6 +759,9 @@ class KeystrokesWindow(Handy.ApplicationWindow):
         self.last_active_app = active_app
 
         self.restart_key_timeout(key_id)
+        # Re-show the window from the main loop: hide-when-idle may have
+        # unmapped it while this key was queued.
+        self.sync_visibility()
         return False
 
     def restart_key_timeout(self, key_id):
@@ -705,8 +784,9 @@ class KeystrokesWindow(Handy.ApplicationWindow):
             self.last_key_id = None
 
         if not self.key_ids:
-            self.standby_revealer.set_reveal_child(True)
+            self.show_standby()
             self.reposition()
+            self.sync_visibility()
 
         return False
 
@@ -726,8 +806,8 @@ class KeystrokesWindow(Handy.ApplicationWindow):
             return
 
         if (event == "pressed" and self.app.gio_settings.get_value("monitor-key-press")) or (event == "clicked" and self.app.gio_settings.get_value("monitor-clicks")) or (event == "scroll" and self.app.gio_settings.get_value("monitor-scrolls")):
-            self.standby_revealer.set_reveal_child(False)
-            self.movement_revealer.set_reveal_child(False)
+            GLib.idle_add(self.standby_revealer.set_reveal_child, False)
+            GLib.idle_add(self.movement_revealer.set_reveal_child, False)
             GLib.idle_add(self.add_key, key, key_type, shape_type, event, active_app)
 
     def get_safe_area(self):

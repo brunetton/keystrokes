@@ -569,7 +569,10 @@ class Settings(Gtk.Grid):
         if not auto_position.switch.props.active:
             self.screen_icon.props.sensitive = False
 
-        display_behaviour_settings = SettingsGroup(None, (monitor_label, monitor_grid, monitor_separator, sticky_mode, repeat_timeout, display_timeout, display_transparency, auto_position, position_label, self.screen_icon))
+        hide_when_idle = SubSettings(type="switch", name="hide-when-idle", label="Hide window when idle", sublabel="Hide the window when there is nothing to display", separator=True)
+        self.app.gio_settings.bind("hide-when-idle", hide_when_idle.switch, "active", Gio.SettingsBindFlags.DEFAULT)
+
+        display_behaviour_settings = SettingsGroup(None, (monitor_label, monitor_grid, monitor_separator, sticky_mode, repeat_timeout, display_timeout, display_transparency, hide_when_idle, auto_position, position_label, self.screen_icon))
         self.add(display_behaviour_settings)
 
     def on_screen_position_clicked(self, eventbox, eventbutton):

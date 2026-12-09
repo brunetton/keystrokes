@@ -3,22 +3,10 @@
 # SPDX-FileCopyrightText: 2021 Adi Hezral <hezral@gmail.com>
 */
 
-headerbar#main button {
-    color: white;
-}
-
-headerbar#main {
-    background-image: none;
-    border-color: transparent;
-}
-
-window#main, headerbar#main {
+/* The OSD window has no header bar: the whole window is the display area. */
+window#main {
     box-shadow: none;
     border-radius: 16px;
-}
-
-headerbar#main.titlebar {
-    background-color: transparent;
 }
 
 /* Only the OSD window hides its shadow: every other window (the settings
