@@ -126,9 +126,12 @@ class KeystrokesWindow(Handy.ApplicationWindow):
 
         # Session-only pause flag: never written to gsettings, reset at launch.
         self.keys_paused = False
-        # Last known window position, remembered before any hide so that a
-        # later re-show can put the window back where it was.
-        self.last_position = None
+        # The window position is persisted in gsettings (pos-x, pos-y,
+        # last-position) instead of being kept in RAM, so it survives a
+        # restart. Until the first restore has run, configure events must not
+        # record the position: the WM places the window itself when it is
+        # mapped, and that placement must not overwrite the remembered one.
+        self.position_restore_pending = True
         self.app.gio_settings.connect("changed::hide-when-idle", self.on_hide_when_idle_changed)
 
         self.setup_ui()
@@ -216,6 +219,9 @@ class KeystrokesWindow(Handy.ApplicationWindow):
         # GTK recomputes the window shape when it is (re)mapped, which would
         # clip the input region again.
         GLib.idle_add(self.restore_input_region)
+        # Every map goes through the same restore, startup and hide-when-idle
+        # re-maps included: geometry is only valid once the window is mapped.
+        GLib.idle_add(self.restore_after_resume)
         return False
 
     def on_size_allocate(self, widget, allocation):
@@ -336,22 +342,69 @@ class KeystrokesWindow(Handy.ApplicationWindow):
             return
         self.standby_revealer.set_reveal_child(True)
 
+    def remembered_position(self):
+        """Persisted window position, or None when there is nothing to restore.
+
+        Ignored with auto-position on: the window is placed by gravity then.
+        """
+        settings = self.app.gio_settings
+        if settings.get_boolean("auto-position"):
+            return None
+        if not settings.get_boolean("last-position"):
+            return None
+        return settings.get_int("pos-x"), settings.get_int("pos-y")
+
     def remember_position(self):
-        self.last_position = self.get_position()
+        """Persist the current position when it changed. Never moves the window.
+
+        Nothing reacts to pos-x/pos-y/last-position, so writing them can never
+        call reposition() back: no feedback loop with the WM. Writing only on a
+        real change keeps the frequent hide-when-idle map/unmap cycles silent.
+        """
+        if self.position_restore_pending or not self.get_mapped():
+            # The window was only mapped by the WM at its own place: the saved
+            # position is still the reference until the restore has run.
+            return
+        x, y = self.get_position()
+        settings = self.app.gio_settings
+        if settings.get_int("pos-x") == x and settings.get_int("pos-y") == y:
+            return
+        settings.set_int("pos-x", x)
+        settings.set_int("pos-y", y)
+        settings.set_boolean("last-position", True)
+
+    def clamp_to_monitor(self, x, y):
+        """Keep a restored position on screen.
+
+        The saved coordinates may come from another monitor setup: clamping to
+        the monitor under the point avoids restoring the OSD off screen.
+        """
+        screen = self.get_screen()
+        width, height = self.get_size()
+        if width <= 1 or height <= 1:
+            # Not allocated yet (first map): fall back to the requested size,
+            # otherwise the clamp would squash the position to the left edge.
+            width, height = self.get_size_request()
+        monitor = screen.get_monitor_at_point(x, y)
+        geometry = screen.get_monitor_geometry(monitor)
+        x = min(max(x, geometry.x), geometry.x + max(geometry.width - width, 0))
+        y = min(max(y, geometry.y), geometry.y + max(geometry.height - height, 0))
+        return x, y
 
     def reveal_for_content(self):
         """Map the window again after it was hidden for being idle."""
         if self.keys_paused or self.get_visible():
             return
+        # The WM may re-place the window on re-map: block position recording
+        # until the restore queued by on_map_event() has put it back.
+        self.position_restore_pending = True
         self.show()
-        # Geometry is only valid once mapped: reuse the existing positioning
-        # code instead of duplicating it.
-        GLib.idle_add(self.restore_after_resume)
 
     def hide_for_idle(self):
         if not self.get_visible():
             return
         self.remember_position()
+        self.position_restore_pending = True
         self.hide()
 
     def sync_visibility(self):
@@ -403,6 +456,7 @@ class KeystrokesWindow(Handy.ApplicationWindow):
             # even with auto-position off (the WM may re-place a re-mapped
             # floating window).
             self.remember_position()
+            self.position_restore_pending = True
             # The display window must actually leave the screen, the tray item
             # and the settings dialog are independent of it.
             self.hide()
@@ -410,17 +464,22 @@ class KeystrokesWindow(Handy.ApplicationWindow):
             # With hide-when-idle, resuming with nothing to display keeps the
             # window hidden.
             self.show()
-            # Geometry is only valid once mapped: restore the position through
-            # the existing positioning code instead of duplicating it.
-            GLib.idle_add(self.restore_after_resume)
 
         self.update_tray_icon()
 
     def restore_after_resume(self):
+        """Single restore path: startup, pause/resume and hide-when-idle.
+
+        Runs once the window is mapped, the only moment its geometry is valid.
+        With auto-position on the window is placed by gravity; otherwise it
+        goes back to the persisted position.
+        """
         self.reposition()
-        last_position = self.last_position
-        if last_position is not None and not self.app.gio_settings.get_boolean("auto-position"):
-            self.move(*last_position)
+        position = self.remembered_position()
+        if position is not None:
+            self.move(*self.clamp_to_monitor(*position))
+        # From now on configure events may record the position again.
+        self.position_restore_pending = False
         return False
 
     def on_tray_pause_toggled(self, item):
@@ -581,6 +640,11 @@ class KeystrokesWindow(Handy.ApplicationWindow):
 
     def on_configure_event(self, widget, event):
         position = ""
+
+        # Persist the position as soon as it changes (user drag, WM move,
+        # gravity placement). Never turn this into a reposition() call: that
+        # would fight the WM over the position.
+        self.remember_position()
 
         root_x, root_y = self.get_position()
 
