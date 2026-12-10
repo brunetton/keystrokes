@@ -19,8 +19,10 @@ If you like what i make, it would really be nice to have someone buy me a pear j
 
 ### Simple on-screen keyboard and mouse keystrokes display
 
-| ![Screenshot](data/screenshot-01.png?raw=true) | ![Screenshot](data/screenshot-02.png?raw=true) |
+| ![Screenshot](data/screen1.webp) | ![Screenshot](data/screen2.webp) |
 |------------------------------------------|-----------------------------------------|
+
+![Screenshot](data/preferences.webp)
 
 # Installation
 
